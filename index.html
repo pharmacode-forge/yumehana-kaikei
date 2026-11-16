@@ -289,6 +289,28 @@
   .attendance-badge.present .dot { background: var(--status-good); }
   .attendance-badge.absent { color: var(--text-muted); }
   .attendance-badge .sub { font-size: 11px; font-weight: 600; color: var(--text-muted); padding-left: 15px; }
+  button.attendance-badge { font: inherit; color: inherit; text-align: left; cursor: pointer; }
+  button.attendance-badge.absent { color: var(--text-muted); }
+  button.attendance-badge .tap { font-size: 11px; font-weight: 800; padding-left: 15px; color: var(--series-3); }
+  button.attendance-badge.manual { background: color-mix(in srgb, var(--status-good) 10%, var(--surface-card)); }
+
+  .settle-list { display: flex; flex-direction: column; gap: 8px; margin: 0 0 18px; }
+  .settle-list .sl-title { font-size: 12px; font-weight: 800; color: var(--text-muted); }
+  .settle-row {
+    display: flex; align-items: center; gap: 10px; padding: 11px 12px;
+    border-radius: 12px; border: 1px solid var(--gridline); background: var(--surface-card);
+  }
+  .settle-row .who { flex: 1; min-width: 0; }
+  .settle-row .who .n { font-size: 13px; font-weight: 800; }
+  .settle-row .who .s { font-size: 11px; color: var(--text-muted); margin-top: 2px; line-height: 1.4; }
+  .settle-row .who .s.warn { color: var(--status-critical); font-weight: 700; }
+  .settle-row .amt { font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .settle-row.done { border-color: color-mix(in srgb, var(--status-good) 45%, var(--gridline)); }
+  .settle-btn {
+    font: inherit; font-size: 12px; font-weight: 800; padding: 8px 10px; border-radius: 10px; cursor: pointer;
+    border: 1px solid var(--series-3); background: var(--series-3); color: #fff; white-space: nowrap;
+  }
+  .settle-btn.undo { background: transparent; color: var(--text-muted); border-color: var(--gridline); }
 
   .settle-card {
     background: var(--surface-card); border: 1px solid var(--gridline); border-left: 4px solid var(--series-3);
@@ -480,6 +502,7 @@
         <div class="attendance-row" id="attendanceRow"></div>
         <div class="stat-tiles" id="payrollTiles"></div>
         <div class="settle-card" id="managerSettleCard"></div>
+        <div class="settle-list" id="settleList" hidden></div>
       </div>
       <h2 class="section-title" id="breakdownTitle">お会計履歴</h2>
       <div id="completedList"></div>
@@ -628,7 +651,7 @@
 
   // ---------- App state (mirrors the current day / menu, refreshed from Supabase) ----------
   var menu = [];
-  var dayData = { open: [], completed: [], purchases: [] };
+  var dayData = { open: [], completed: [], purchases: [], manual: { inohara: false, sato: false } };
   var currentDay = todayStr();
   var currentScreen = "screen-tables";
   var summaryMode = "day"; // "day" | "month"
@@ -679,9 +702,12 @@
       .select("*")
       .eq("business_day", day)
       .order("created_at", { ascending: true });
+    var attendRes = await sb.from("staff_attendance")
+      .select("person")
+      .eq("business_day", day);
 
-    if (ordersRes.error || purchasesRes.error) {
-      console.warn(ordersRes.error || purchasesRes.error);
+    if (ordersRes.error || purchasesRes.error || attendRes.error) {
+      console.warn(ordersRes.error || purchasesRes.error || attendRes.error);
       setSyncDot("err");
       toast("データの取得に失敗しました");
       return;
@@ -691,6 +717,8 @@
     dayData.open = orders.filter(function(o){ return o.status === "open"; });
     dayData.completed = orders.filter(function(o){ return o.status === "completed"; });
     dayData.purchases = purchasesRes.data || [];
+    dayData.manual = { inohara: false, sato: false };
+    (attendRes.data || []).forEach(function(r){ dayData.manual[r.person] = true; });
 
     renderActiveTables();
     renderPurchases();
@@ -1191,7 +1219,9 @@
 
   // 完了済み注文(salesOrders)と仕入れ額から日次分の給与配分を1件分計算する。
   // attendanceOrders は出勤判定に使う注文明細（当日はまだ会計前の卓も含める）。
-  function computePayrollFromOrders(salesOrders, costTotal, attendanceOrders, businessDay){
+  // manual は出勤ボタンの状態 { inohara: bool, sato: bool }。ボタンか出勤ドリンクのどちらかで出勤とみなす。
+  function computePayrollFromOrders(salesOrders, costTotal, attendanceOrders, businessDay, manual){
+    manual = manual || {};
     var managerShare = managerShareFor(businessDay);
     var cashSales = 0, creditSales = 0;
     salesOrders.forEach(function(o){
@@ -1207,8 +1237,8 @@
 
     var inoharaQty = sumItemQtyByName(attendanceOrders || salesOrders, ATTENDANCE_ITEMS.inohara);
     var satoQty = sumItemQtyByName(attendanceOrders || salesOrders, ATTENDANCE_ITEMS.sato);
-    var inoharaPresent = inoharaQty >= 1;
-    var satoPresent = satoQty >= 1;
+    var inoharaPresent = inoharaQty >= 1 || !!manual.inohara;
+    var satoPresent = satoQty >= 1 || !!manual.sato;
 
     var inoharaPay = 0, satoPay = 0, storeRetained = 0;
     if (inoharaPresent && satoPresent) {
@@ -1228,18 +1258,20 @@
       grossProfit: grossProfit, managerPay: managerPay, managerSettlement: managerSettlement,
       distributable: distributable, inoharaQty: inoharaQty, satoQty: satoQty,
       inoharaPresent: inoharaPresent, satoPresent: satoPresent,
+      inoharaManual: !!manual.inohara, satoManual: !!manual.sato,
       inoharaPay: inoharaPay, satoPay: satoPay, storeRetained: storeRetained
     };
   }
 
   function computePayroll(){
     var costTotal = purchaseTotalOf(dayData.purchases);
-    return computePayrollFromOrders(dayData.completed, costTotal, dayData.open.concat(dayData.completed), currentDay);
+    return computePayrollFromOrders(dayData.completed, costTotal, dayData.open.concat(dayData.completed), currentDay, dayData.manual);
   }
 
   // 月間の給与配分は、営業日ごとに①〜④を計算してから合算する
   // （分配ルールは日単位の出勤判定に基づくため、月の数字をまとめてから計算すると結果が変わってしまう）
-  function computeMonthPayroll(orders, byDayCost){
+  function computeMonthPayroll(orders, byDayCost, manualByDay){
+    manualByDay = manualByDay || {};
     var byDay = {};
     orders.forEach(function(o){
       var d = o.business_day;
@@ -1250,7 +1282,7 @@
         items: o.order_items || []
       });
     });
-    var dayKeys = Array.from(new Set(Object.keys(byDay).concat(Object.keys(byDayCost))));
+    var dayKeys = Array.from(new Set(Object.keys(byDay).concat(Object.keys(byDayCost), Object.keys(manualByDay))));
     var sum = {
       cashSales: 0, creditSales: 0, totalSales: 0, costTotal: 0, grossProfit: 0,
       managerPay: 0, managerSettlement: 0, distributable: 0,
@@ -1261,7 +1293,7 @@
     dayKeys.forEach(function(d){
       var dOrders = byDay[d] || [];
       var dCost = byDayCost[d] || 0;
-      var dp = computePayrollFromOrders(dOrders, dCost, dOrders, d);
+      var dp = computePayrollFromOrders(dOrders, dCost, dOrders, d, manualByDay[d]);
       if (shares.indexOf(dp.managerShare) < 0) shares.push(dp.managerShare);
       sum.cashSales += dp.cashSales;
       sum.creditSales += dp.creditSales;
@@ -1284,6 +1316,104 @@
     return sum;
   }
 
+  // ---------- 出勤ボタン ----------
+  function attendanceButtonHtml(person, label, drinkLabel, present, manual, qty){
+    var how;
+    if (manual && qty > 0) how = "ボタン ＋ " + drinkLabel + "ドリンク×" + qty;
+    else if (manual) how = "ボタンで出勤";
+    else if (qty > 0) how = drinkLabel + "ドリンク・オリシャン ×" + qty;
+    else how = "ドリンクなし";
+    var tap = manual ? "タップで出勤を取り消す" : (qty > 0 ? "ドリンクで出勤（ボタン不要）" : "タップで出勤にする");
+    return '<button type="button" class="attendance-badge' + (present ? ' present' : ' absent') + (manual ? ' manual' : '') +
+      '" data-attend="' + person + '">' +
+      '<div class="ab-main"><span class="dot"></span>' + label + '：' + (present ? "出勤" : "欠勤") + '</div>' +
+      '<div class="sub">' + how + '</div>' +
+      '<div class="tap">' + tap + '</div>' +
+    '</button>';
+  }
+
+  async function toggleAttendance(person){
+    var on = !dayData.manual[person];
+    var res = on
+      ? await sb.from("staff_attendance").upsert({ business_day: currentDay, person: person })
+      : await sb.from("staff_attendance").delete().eq("business_day", currentDay).eq("person", person);
+    if (res.error) { console.warn(res.error); toast("出勤の保存に失敗しました"); return; }
+    dayData.manual[person] = on;
+    renderDaySummary();
+    toast((person === "inohara" ? "猪原" : "佐藤") + "：" + (on ? "出勤にしました" : "ボタンの出勤を取り消しました"));
+  }
+
+  document.getElementById("attendanceRow").addEventListener("click", function(e){
+    var btn = e.target.closest("[data-attend]");
+    if (!btn || summaryMode !== "day") return;
+    toggleAttendance(btn.dataset.attend);
+  });
+
+  // ---------- 月次の精算済み ----------
+  var SETTLE_PEOPLE = [
+    { id: "manager", label: "店長" },
+    { id: "inohara", label: "猪原" },
+    { id: "sato", label: "佐藤（風壱）" }
+  ];
+  var monthSettleCtx = null; // { month, amounts: {manager, inohara, sato}, settled: {person: row} }
+
+  function fmtSigned(n){ return (n < 0 ? "−" : "") + fmtYen(Math.abs(n)); }
+  function fmtMd(iso){ var d = new Date(iso); return (d.getMonth() + 1) + "/" + d.getDate(); }
+
+  function renderSettleList(){
+    var el = document.getElementById("settleList");
+    if (!monthSettleCtx || summaryMode !== "month") { el.hidden = true; el.innerHTML = ""; return; }
+    var ctx = monthSettleCtx;
+    var html = '<div class="sl-title">' + ctx.month + ' の支払い</div>';
+    SETTLE_PEOPLE.forEach(function(pp){
+      var amt = Math.round(ctx.amounts[pp.id] || 0);
+      var row = ctx.settled[pp.id];
+      var amtText = pp.id === "manager" && amt < 0 ? "返金 " + fmtYen(-amt) : fmtYen(amt);
+      var sub, cls = "settle-row", btn;
+      if (row) {
+        cls += " done";
+        sub = '<div class="s">精算済み ' + fmtMd(row.settled_at) + '（' + fmtSigned(row.amount) + '）</div>';
+        var diff = amt - row.amount;
+        if (diff !== 0) sub += '<div class="s warn">精算後に ' + fmtSigned(diff) + ' 変わっています</div>';
+        btn = '<button type="button" class="settle-btn undo" data-unsettle="' + pp.id + '">取り消す</button>';
+      } else {
+        sub = '<div class="s">未精算</div>';
+        btn = '<button type="button" class="settle-btn" data-settle="' + pp.id + '">精算済みにする</button>';
+      }
+      html += '<div class="' + cls + '"><div class="who"><div class="n">' + pp.label + '</div>' + sub + '</div>' +
+        '<div class="amt">' + amtText + '</div>' + btn + '</div>';
+    });
+    el.innerHTML = html;
+    el.hidden = false;
+  }
+
+  document.getElementById("settleList").addEventListener("click", function(e){
+    if (!monthSettleCtx) return;
+    var ctx = monthSettleCtx;
+    var s = e.target.closest("[data-settle]");
+    var u = e.target.closest("[data-unsettle]");
+    if (s) {
+      var person = s.dataset.settle;
+      var label = SETTLE_PEOPLE.find(function(x){ return x.id === person; }).label;
+      var amt = Math.round(ctx.amounts[person] || 0);
+      showConfirm(ctx.month + " の" + label + "への支払い（" + fmtSigned(amt) + "）を精算済みにします。よろしいですか？", async function(){
+        var res = await sb.from("staff_settlements").upsert({ month: ctx.month, person: person, amount: amt, settled_at: new Date().toISOString() });
+        if (res.error) { console.warn(res.error); toast("保存に失敗しました"); return; }
+        await renderMonthSummary();
+        toast(label + "：精算済みにしました");
+      });
+    } else if (u) {
+      var person2 = u.dataset.unsettle;
+      var label2 = SETTLE_PEOPLE.find(function(x){ return x.id === person2; }).label;
+      showConfirm(ctx.month + " の" + label2 + "の精算済みを取り消します。よろしいですか？", async function(){
+        var res = await sb.from("staff_settlements").delete().eq("month", ctx.month).eq("person", person2);
+        if (res.error) { console.warn(res.error); toast("取り消しに失敗しました"); return; }
+        await renderMonthSummary();
+        toast(label2 + "：精算済みを取り消しました");
+      });
+    }
+  });
+
   function renderPayrollUI(p, monthly){
     var attendanceRow = document.getElementById("attendanceRow");
     if (monthly) {
@@ -1298,14 +1428,8 @@
         '</div>';
     } else {
       attendanceRow.innerHTML =
-        '<div class="attendance-badge' + (p.inoharaPresent ? ' present' : ' absent') + '">' +
-          '<div class="ab-main"><span class="dot"></span>猪原：' + (p.inoharaPresent ? "出勤" : "欠勤") + '</div>' +
-          '<div class="sub">猪原ドリンク・オリシャン ×' + p.inoharaQty + '</div>' +
-        '</div>' +
-        '<div class="attendance-badge' + (p.satoPresent ? ' present' : ' absent') + '">' +
-          '<div class="ab-main"><span class="dot"></span>佐藤（風壱）：' + (p.satoPresent ? "出勤" : "欠勤") + '</div>' +
-          '<div class="sub">風壱ドリンク・オリシャン ×' + p.satoQty + '</div>' +
-        '</div>';
+        attendanceButtonHtml("inohara", "猪原", "猪原", p.inoharaPresent, p.inoharaManual, p.inoharaQty) +
+        attendanceButtonHtml("sato", "佐藤（風壱）", "風壱", p.satoPresent, p.satoManual, p.satoQty);
     }
 
     document.getElementById("payrollTiles").innerHTML =
@@ -1348,6 +1472,7 @@
 
     document.getElementById("payrollSection").hidden = false;
     renderPayroll();
+    renderSettleList();
 
     var listEl = document.getElementById("completedList");
     listEl.innerHTML = "";
@@ -1419,11 +1544,14 @@
 
     var results = await Promise.all([
       sb.from("orders").select("business_day, total, payment_method, order_items(name, qty)").eq("status","completed").gte("business_day", startStr).lte("business_day", endStr),
-      sb.from("purchases").select("business_day, amount").gte("business_day", startStr).lte("business_day", endStr)
+      sb.from("purchases").select("business_day, amount").gte("business_day", startStr).lte("business_day", endStr),
+      sb.from("staff_attendance").select("business_day, person").gte("business_day", startStr).lte("business_day", endStr),
+      sb.from("staff_settlements").select("person, amount, settled_at").eq("month", monthStr)
     ]);
-    var ordersRes = results[0], purchasesRes = results[1];
-    if (ordersRes.error || purchasesRes.error) {
-      console.warn(ordersRes.error || purchasesRes.error);
+    var ordersRes = results[0], purchasesRes = results[1], attendRes = results[2], settleRes = results[3];
+    var firstErr = ordersRes.error || purchasesRes.error || attendRes.error || settleRes.error;
+    if (firstErr) {
+      console.warn(firstErr);
       toast("月次データの取得に失敗しました");
       return;
     }
@@ -1451,7 +1579,22 @@
     renderPaymentBars(byMethod);
 
     document.getElementById("payrollSection").hidden = false;
-    renderPayrollUI(computeMonthPayroll(orders, byDayCost), true);
+    var manualByDay = {};
+    (attendRes.data || []).forEach(function(r){
+      if (!manualByDay[r.business_day]) manualByDay[r.business_day] = {};
+      manualByDay[r.business_day][r.person] = true;
+    });
+    var mp = computeMonthPayroll(orders, byDayCost, manualByDay);
+    renderPayrollUI(mp, true);
+
+    var settled = {};
+    (settleRes.data || []).forEach(function(r){ settled[r.person] = r; });
+    monthSettleCtx = {
+      month: monthStr,
+      amounts: { manager: mp.managerSettlement, inohara: mp.inoharaPay, sato: mp.satoPay },
+      settled: settled
+    };
+    renderSettleList();
 
     var dayKeys = Array.from(new Set(Object.keys(byDaySales).concat(Object.keys(byDayCost)))).sort();
     var listEl = document.getElementById("completedList");
@@ -1536,6 +1679,8 @@
       .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, scheduleReload)
       .on("postgres_changes", { event: "*", schema: "public", table: "order_items" }, scheduleReload)
       .on("postgres_changes", { event: "*", schema: "public", table: "purchases" }, scheduleReload)
+      .on("postgres_changes", { event: "*", schema: "public", table: "staff_attendance" }, scheduleReload)
+      .on("postgres_changes", { event: "*", schema: "public", table: "staff_settlements" }, scheduleReload)
       .on("postgres_changes", { event: "*", schema: "public", table: "menu_items" }, function(){ loadMenu(); })
       .subscribe(function(status){
         if (status === "SUBSCRIBED") setSyncDot("ok");
