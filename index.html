@@ -404,6 +404,24 @@
   }
   .toast.show { opacity: 1; }
 
+  /* 引っ張って更新 (pull to refresh) */
+  .ptr {
+    position: fixed; left: 0; right: 0; top: 0; z-index: 19;
+    display: flex; justify-content: center; pointer-events: none;
+    transform: translateY(-48px); transition: none;
+  }
+  .ptr.settle { transition: transform .25s ease; }
+  .ptr .ptr-pill {
+    margin-top: 8px; background: var(--surface-card); color: var(--text-secondary);
+    border: 1px solid var(--gridline); border-radius: 999px; padding: 8px 14px;
+    font-size: 12px; font-weight: 800; display: flex; align-items: center; gap: 6px;
+    box-shadow: 0 3px 10px rgba(43,28,16,0.15);
+  }
+  .ptr .ptr-icon { display: inline-block; width: 14px; height: 14px; transition: transform .2s ease; }
+  .ptr.ready .ptr-icon { transform: rotate(180deg); }
+  .ptr.loading .ptr-icon { animation: ptr-spin .8s linear infinite; }
+  @keyframes ptr-spin { to { transform: rotate(360deg); } }
+
   .confirm-box {
     background: var(--surface-1); border-radius: 20px; padding: 22px; max-width: 320px; width: 90%;
     margin: auto; text-align: center;
@@ -563,6 +581,7 @@
 </div>
 
 <div class="toast" id="toast"></div>
+<div class="ptr" id="ptr" aria-hidden="true"><div class="ptr-pill"><span class="ptr-icon" id="ptrIcon">⬇</span><span id="ptrText">引っ張って更新</span></div></div>
 
 <!-- Passphrase lock screen -->
 <div class="lock-screen hidden" id="lockScreen">
@@ -1663,6 +1682,65 @@
   confirmOverlay.addEventListener("click", function(e){
     if (e.target === confirmOverlay) { confirmOverlay.classList.remove("active"); confirmCallback = null; }
   });
+
+  // ---------- 引っ張って更新 (pull to refresh) ----------
+  // 画面の一番上で下に引っ張ると、メニュー・当日データ・月次集計を読み直す
+  var PTR_THRESHOLD = 72;
+  var ptrEl = document.getElementById("ptr");
+  var ptrIcon = document.getElementById("ptrIcon");
+  var ptrText = document.getElementById("ptrText");
+  var ptrStartY = null, ptrPull = 0, ptrActive = false, ptrRefreshing = false;
+  function ptrBlocked(target){
+    if (ptrRefreshing) return true;
+    if (!lockScreen.classList.contains("hidden")) return true;
+    if (document.querySelector(".overlay.active")) return true;
+    if (target && target.closest && target.closest("input, textarea, select")) return true;
+    return false;
+  }
+  function ptrSet(y, cls){
+    ptrEl.className = "ptr" + (cls ? " " + cls : "");
+    ptrEl.style.transform = "translateY(" + (y - 48) + "px)";
+  }
+  async function ptrRefresh(){
+    ptrRefreshing = true;
+    ptrText.textContent = "更新中…";
+    ptrSet(56, "settle loading");
+    try {
+      await Promise.all([loadMenu(), loadDay(currentDay)]);
+      if (currentScreen === "screen-summary" && summaryMode === "month") await renderMonthSummary();
+      toast("更新しました");
+    } catch (e) {
+      console.warn(e); toast("更新に失敗しました");
+    } finally {
+      ptrSet(0, "settle");
+      setTimeout(function(){ ptrRefreshing = false; ptrText.textContent = "引っ張って更新"; ptrEl.className = "ptr"; }, 300);
+    }
+  }
+  document.addEventListener("touchstart", function(e){
+    if (e.touches.length !== 1 || window.scrollY > 0 || ptrBlocked(e.target)) { ptrStartY = null; return; }
+    ptrStartY = e.touches[0].clientY; ptrPull = 0; ptrActive = false;
+  }, { passive: true });
+  document.addEventListener("touchmove", function(e){
+    if (ptrStartY === null) return;
+    var dy = e.touches[0].clientY - ptrStartY;
+    if (dy <= 0 || window.scrollY > 0) { if (ptrActive) { ptrActive = false; ptrSet(0, ""); } return; }
+    if (!ptrActive && dy < 10) return;
+    ptrActive = true;
+    if (e.cancelable) e.preventDefault();
+    ptrPull = Math.min(dy * 0.5, 110);
+    ptrText.textContent = ptrPull >= PTR_THRESHOLD ? "指を離して更新" : "引っ張って更新";
+    ptrSet(ptrPull, ptrPull >= PTR_THRESHOLD ? "ready" : "");
+  }, { passive: false });
+  function ptrEnd(){
+    if (ptrStartY === null) return;
+    var pull = ptrPull; ptrStartY = null;
+    if (!ptrActive) return;
+    ptrActive = false;
+    if (pull >= PTR_THRESHOLD) ptrRefresh();
+    else ptrSet(0, "settle");
+  }
+  document.addEventListener("touchend", ptrEnd, { passive: true });
+  document.addEventListener("touchcancel", ptrEnd, { passive: true });
 
   // ---------- Realtime sync across devices ----------
   var reloadTimer = null;
