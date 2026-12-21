@@ -259,6 +259,17 @@
     flex-basis: 100%; font-size: 13px; font-weight: 800; color: var(--series-1);
   }
 
+  /* 前に仕入れた品から選ぶ */
+  .purchase-picks-label { font-size: 12px; font-weight: 700; color: var(--text-muted); margin: 0 0 6px; }
+  .purchase-picks { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; max-height: 172px; overflow-y: auto; }
+  .purchase-picks button {
+    border: 1px solid var(--gridline); background: var(--surface-card); color: var(--text-primary);
+    border-radius: 999px; padding: 8px 12px; font-size: 13px; font-weight: 700; cursor: pointer; text-align: left;
+  }
+  .purchase-picks button .p { font-weight: 600; color: var(--text-muted); font-size: 11px; margin-left: 4px; font-variant-numeric: tabular-nums; }
+  .purchase-picks button.selected { border-color: var(--series-1); background: color-mix(in srgb, var(--series-1) 14%, var(--surface-card)); color: var(--series-1); }
+  .purchase-picks .none { font-size: 12px; color: var(--text-muted); padding: 4px 0; }
+
   .tax-breakdown { display: flex; gap: 8px; margin-bottom: 14px; }
   .tax-breakdown .tax-tile {
     flex: 1; background: var(--surface-card); border: 1px solid var(--gridline); border-left: 4px solid var(--series-4);
@@ -484,6 +495,8 @@
     <!-- 仕入れ -->
     <section class="screen" id="screen-purchase">
       <h2 class="section-title">仕入れを記録</h2>
+      <div class="purchase-picks-label" id="purchasePicksLabel">前に仕入れた品から選ぶ（タップで入力）</div>
+      <div class="purchase-picks" id="purchasePicks"></div>
       <div class="add-menu-form">
         <input type="text" class="name" id="newPurchaseName" placeholder="品名（例: 氷・生ビール樽）">
         <input type="number" id="newPurchaseUnitPrice" placeholder="単価（税抜）" min="0" step="10">
@@ -736,6 +749,7 @@
     dayData.open = orders.filter(function(o){ return o.status === "open"; });
     dayData.completed = orders.filter(function(o){ return o.status === "completed"; });
     dayData.purchases = purchasesRes.data || [];
+    loadPurchaseHistory();
     dayData.manual = { inohara: false, sato: false };
     (attendRes.data || []).forEach(function(r){ dayData.manual[r.person] = true; });
 
@@ -1115,6 +1129,80 @@
     });
   }
 
+  // ---- 前に仕入れた品から選ぶ ----
+  // 過去の仕入れを品名ごとにまとめ、回数の多い順（同じなら新しい順）に並べる。
+  // 単価・カテゴリ・税率は、その品の一番新しい記録の値を使う。
+  var purchaseHistory = [];
+  var selectedPickName = null;
+
+  async function loadPurchaseHistory(){
+    var res = await sb.from("purchases")
+      .select("name, unit_price, amount, qty, category, tax_rate, created_at")
+      .order("created_at", { ascending: false })
+      .limit(2000);
+    if (res.error) { console.warn(res.error); return; }
+    var map = {};
+    var list = [];
+    (res.data || []).forEach(function(p){
+      var key = (p.name || "").trim();
+      if (!key) return;
+      if (!map[key]) {
+        var qty = p.qty || 1;
+        var up = (p.unit_price != null) ? p.unit_price : Math.round((p.amount || 0) / qty);
+        map[key] = { name: key, unit_price: up, category: p.category || "", tax_rate: purchaseRateOf(p), count: 0, last: p.created_at };
+        list.push(map[key]);
+      }
+      map[key].count += 1;
+    });
+    list.sort(function(a, b){
+      if (b.count !== a.count) return b.count - a.count;
+      return (b.last || "").localeCompare(a.last || "");
+    });
+    purchaseHistory = list;
+    renderPurchasePicks();
+  }
+
+  function renderPurchasePicks(){
+    var el = document.getElementById("purchasePicks");
+    var label = document.getElementById("purchasePicksLabel");
+    if (!el) return;
+    if (purchaseHistory.length === 0) { el.innerHTML = ""; label.style.display = "none"; return; }
+    label.style.display = "";
+    var q = document.getElementById("newPurchaseName").value.trim();
+    // タップで選んだ直後は、ほかの品に選び直せるよう全部を出したままにする
+    if (selectedPickName && q === selectedPickName) q = "";
+    var shown = purchaseHistory.filter(function(h){ return !q || h.name.indexOf(q) !== -1; });
+    el.innerHTML = "";
+    if (shown.length === 0) {
+      el.innerHTML = '<div class="none">前に仕入れた品に「' + escapeHtml(q) + '」はありません。新しい品として入力してください</div>';
+      return;
+    }
+    shown.forEach(function(h){
+      var b = document.createElement("button");
+      b.type = "button";
+      if (h.name === selectedPickName) b.className = "selected";
+      b.innerHTML = escapeHtml(h.name) + '<span class="p">' + fmtYen(h.unit_price) + ' ・ ' + h.tax_rate + '%</span>';
+      b.addEventListener("click", function(){ applyPurchasePick(h); });
+      el.appendChild(b);
+    });
+  }
+
+  function applyPurchasePick(h){
+    selectedPickName = h.name;
+    document.getElementById("newPurchaseName").value = h.name;
+    document.getElementById("newPurchaseUnitPrice").value = h.unit_price;
+    document.getElementById("newPurchaseQty").value = "1";
+    document.getElementById("newPurchaseCat").value = (h.category && h.category !== "その他") ? h.category : "";
+    document.getElementById("newPurchaseTaxRate").value = String(h.tax_rate);
+    updatePurchaseFormTotal();
+    renderPurchasePicks();
+  }
+
+  document.getElementById("newPurchaseName").addEventListener("input", function(){
+    selectedPickName = null;
+    renderPurchasePicks();
+  });
+
   function purchaseAmountWithTax(unitPrice, qty, taxRate){
     return Math.round(unitPrice * qty * (100 + taxRate) / 100);
   }
@@ -1154,6 +1242,7 @@
     });
     if (res.error) { console.warn(res.error); toast("記録に失敗しました"); return; }
     nameEl.value = ""; unitPriceEl.value = ""; qtyEl.value = "1"; catEl.value = ""; taxRateEl.value = "10";
+    selectedPickName = null;
     updatePurchaseFormTotal();
     await loadDay(currentDay);
     toast("仕入れを記録しました");
