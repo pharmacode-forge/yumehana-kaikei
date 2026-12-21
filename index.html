@@ -454,7 +454,9 @@
   .lock-box p { font-size: 13px; color: rgba(255,255,255,0.85); margin: 0 0 20px; }
   .lock-box input[type=password] {
     width: 100%; border: none; border-radius: 14px; padding: 15px;
-    font-size: 16px; text-align: center; background: rgba(255,255,255,0.95); color: var(--text-primary);
+    font-size: 16px; text-align: center; background: rgba(255,255,255,0.95);
+    /* 背景がいつも白なので、ダークモードでも文字は濃い色に固定する */
+    color: #2b1c10; -webkit-text-fill-color: #2b1c10; caret-color: #2b1c10;
     margin-bottom: 12px; font-weight: 700;
   }
   .lock-box .err-msg { color: #fff3c4; font-size: 13px; min-height: 18px; margin-bottom: 8px; font-weight: 700; }
